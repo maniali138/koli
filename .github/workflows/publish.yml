@@ -1,0 +1,62 @@
+name: Publish private koli image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish.yml', 'Dockerfile', 'koli-source.tar.gz', 'SHA256SUMS']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.repository == 'maniali138/koli' && github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sha256sum -c SHA256SUMS
+      - name: Build image
+        run: |
+          cat >> Dockerfile <<'END'
+
+          ENV XUI_ENABLE_FAIL2BAN=false XUI_INIT_WEB_BASE_PATH=/
+          ENTRYPOINT ["/bin/sh", "-c", "export XUI_PORT=${PORT:-2053}; exec /app/DockerEntrypoint.sh"]
+          END
+          docker build --label org.opencontainers.image.source=https://github.com/maniali138/koli --label org.opencontainers.image.revision="$GITHUB_SHA" -t koli:local .
+      - name: Check login, Xray and volume after replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          start() {
+            docker run -d --name koli -p 127.0.0.1:2053:8080 -e PORT=8080 -v koli-data:/etc/x-ui -e XUI_ENABLE_FAIL2BAN=false -e XUI_INIT_WEB_BASE_PATH=/ koli:local
+            for i in {1..60}; do
+              if curl -fsSL http://127.0.0.1:2053/ -o /tmp/login.html && grep -qi '<title>koli</title>' /tmp/login.html && docker top koli | grep -q '[x]ray-linux'; then
+                docker exec koli test -s /etc/x-ui/x-ui.db
+                return 0
+              fi
+              sleep 2
+            done
+            docker inspect --format '{{.State.Status}}' koli
+            return 1
+          }
+          start
+          docker exec koli touch /etc/x-ui/.volume-test
+          docker rm -f koli
+          start
+          docker exec koli test -f /etc/x-ui/.volume-test
+          docker rm -f koli
+          docker volume rm koli-data
+      - name: Publish tested image to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/maniali138/koli
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for tag in "$GITHUB_SHA" latest; do
+            docker tag koli:local "$image:$tag"
+            docker push "$image:$tag"
+          done
