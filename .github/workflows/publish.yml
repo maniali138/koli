@@ -1,4 +1,4 @@
-name: Publish private koli image
+name: Publish koli image
 on:
   workflow_dispatch:
   push:
@@ -9,16 +9,22 @@ permissions:
   packages: write
 jobs:
   publish:
-    if: github.repository == 'maniali138/koli' && github.ref == 'refs/heads/main' && github.event.repository.private
+    if: github.repository == 'maniali138/koli' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: sha256sum -c SHA256SUMS
       - name: Build image
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet HEAD^ HEAD -- Dockerfile koli-source.tar.gz SHA256SUMS && ! git show HEAD^:.github/workflows/publish.yml | grep -q '18572f686f22063a'; then
+            docker pull ghcr.io/maniali138/koli@sha256:18572f686f22063ad23df994d9fa56bf7fc9d0800f59c7079e4f8adf754c7ecf
+            docker tag ghcr.io/maniali138/koli@sha256:18572f686f22063ad23df994d9fa56bf7fc9d0800f59c7079e4f8adf754c7ecf koli:local
+            exit 0
+          fi
           cat >> Dockerfile <<'END'
 
           ENV XUI_ENABLE_FAIL2BAN=false XUI_INIT_WEB_BASE_PATH=/
@@ -56,7 +62,9 @@ jobs:
           image=ghcr.io/maniali138/koli
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          for tag in "$GITHUB_SHA" latest; do
+          for tag in latest "$GITHUB_SHA"; do
             docker tag koli:local "$image:$tag"
-            docker push "$image:$tag"
+            docker push --platform linux/amd64 "$image:$tag"
           done
+          docker logout ghcr.io
+          docker pull "$image:latest"
